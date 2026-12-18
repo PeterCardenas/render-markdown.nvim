@@ -89,6 +89,10 @@ end
 function Render:row_fits(row)
     local added = self.context.inline:width(row.node)
     for i, cell in ipairs(row.cells) do
+        -- line breaks can only be rendered as a wrapped row
+        if #cell.breaks > 0 then
+            return false
+        end
         local col = self.data.cols[i]
         local units = assert(cell.units, 'missing cell units')
         local width = Parser.measure(units)

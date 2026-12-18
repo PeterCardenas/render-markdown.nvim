@@ -69,4 +69,22 @@ describe('table parser', function()
         )
         assert.same({ {} }, Parser.wrap({}, 1))
     end)
+
+    it('breaks lines at newline units', function()
+        local units = Parser.units({ { 'abcd', 'Normal' } })
+        table.insert(units, 3, {
+            text = '',
+            highlight = {},
+            width = 0,
+            newline = true,
+        })
+        units[#units + 1] =
+            { text = '', highlight = {}, width = 0, newline = true }
+        assert.same({ 2, 1 }, { Parser.measure(units) })
+        assert.same({
+            { { 'ab', 'Normal' } },
+            { { 'cd', 'Normal' } },
+            {},
+        }, Parser.wrap(units, 10))
+    end)
 end)

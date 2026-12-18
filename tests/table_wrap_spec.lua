@@ -516,4 +516,99 @@ describe('table wrapping', function()
             'AFTER',
         })
     end)
+
+    it('html line breaks', function()
+        util.setup.text({
+            'BEFORE',
+            '',
+            '| A | B |',
+            '| - | - |',
+            '| x | one<br>two <br/> three<BR />**four** |',
+            '| y | `a<br>b` $c<br>d$ |',
+            '| z | end<br> |',
+            '',
+            'AFTER',
+        }, { pipe_table = { cell = 'trimmed' } })
+        util.assert_screen({
+            'BEFORE',
+            '┌───┬─────────────────┐',
+            '│ A │ B               │',
+            '├───┼─────────────────┤',
+            '│ x │ one             │',
+            '│   │ two             │',
+            '│   │ three           │',
+            '│   │ four            │',
+            '│ y │ a<br>b $c<br>d$ │',
+            '│ z │ end             │',
+            '│   │                 │',
+            '└───┴─────────────────┘',
+            'AFTER',
+        })
+    end)
+
+    it('html line breaks with soft wrapping', function()
+        util.setup.text({
+            'BEFORE',
+            '',
+            '| A | B |',
+            '| :- | -: |',
+            '| x | short<br>one two three four five six seven eight nine ten eleven |',
+            '',
+            'AFTER',
+        }, { pipe_table = { cell = 'trimmed' } })
+        util.assert_screen({
+            'BEFORE',
+            '┌───┬──────────────────────────────────┐',
+            '│ A │                                B │',
+            '├━──┼─────────────────────────────────━┤',
+            '│ x │                            short │',
+            '│   │      one two three four five six │',
+            '│   │      seven eight nine ten eleven │',
+            '└───┴──────────────────────────────────┘',
+            'AFTER',
+        })
+    end)
+
+    it('html line breaks when wrapping is disabled', function()
+        util.setup.text({
+            'BEFORE',
+            '',
+            '| A | B |',
+            '| - | - |',
+            '| x | one<br>two |',
+            '',
+            'AFTER',
+        }, { pipe_table = { cell = 'trimmed', wrap = false } })
+        util.assert_screen({
+            'BEFORE',
+            '┌───┬────────────┐',
+            '│ A │ B          │',
+            '├───┼────────────┤',
+            '│ x │ one<br>two │',
+            '└───┴────────────┘',
+            'AFTER',
+        })
+    end)
+
+    it('html line breaks with cursor on row', function()
+        util.setup.text({
+            'BEFORE',
+            '',
+            '| A | B |',
+            '| - | - |',
+            '| x | one<br>two |',
+            '',
+            'AFTER',
+        }, { pipe_table = { cell = 'trimmed' } })
+        util.set_row(5)
+        util.assert_screen({
+            'BEFORE',
+            '┌───┬─────┐',
+            '│ A │ B   │',
+            '├───┼─────┤',
+            '| x | one<br>two |',
+            '└───┴─────┘',
+            'AFTER',
+        })
+    end)
 end)

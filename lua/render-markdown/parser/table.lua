@@ -29,6 +29,7 @@ local str = require('render-markdown.lib.str')
 ---@field node render.md.Node
 ---@field width integer
 ---@field space render.md.table.cell.Space
+---@field breaks Range4[]
 ---@field units? render.md.table.Unit[]
 
 ---@class render.md.table.cell.Space
@@ -43,6 +44,7 @@ local str = require('render-markdown.lib.str')
 ---@field text string
 ---@field highlight render.md.mark.Hl
 ---@field width integer
+---@field newline? boolean
 
 ---@class render.md.parser.Table
 ---@field private context render.md.request.Context
@@ -123,6 +125,13 @@ function Parser:parse(root, marks)
         return nil
     end
 
+    -- cells split by <br> only fit as wrapped rows, so their single line width
+    -- must not widen the wrapped layout, keep it in cols for the fallback only
+    local unbroken = {} ---@type integer[]
+    for i, col in ipairs(cols) do
+        unbroken[i] = col.width
+    end
+
     -- store the max width in cols
     for _, row in ipairs(rows) do
         for i, cell in ipairs(row.cells) do
@@ -137,6 +146,9 @@ function Parser:parse(root, marks)
                 width = width - math.max(available, 0)
             end
             cols[i].width = math.max(cols[i].width, width)
+            if #cell.breaks == 0 then
+                unbroken[i] = math.max(unbroken[i], width)
+            end
         end
     end
 
@@ -168,24 +180,14 @@ function Parser:parse(root, marks)
         local desired = {} ---@type integer[]
         local minimum = {} ---@type integer[]
         local padding = self.config.padding
-        for i, col in ipairs(cols) do
-            desired[i] = col.width
+        for i in ipairs(cols) do
+            desired[i] = unbroken[i]
             minimum[i] = math.max(self.config.min_width, 2 * padding + 1)
         end
 
         for _, row in ipairs(rows) do
             for i, cell in ipairs(row.cells) do
-                local node = cell.node
-                local left = str.spaces('start', node.text)
-                local right = str.spaces('end', node.text)
-                local line = display.line(self.context, {
-                    start_row = node.start_row,
-                    end_row = node.end_row,
-                    start_col = node.start_col + left,
-                    end_col = node.end_col - right,
-                    text = node.text:sub(left + 1, #node.text - right),
-                })
-                cell.units = Parser.units(line)
+                cell.units = self:cell_units(cell)
 
                 local width, smallest = Parser.measure(cell.units)
                 desired[i] = math.max(desired[i], 2 * padding + width)
@@ -271,6 +273,7 @@ function Parser:row(node, num_cols)
     end
     local cells = {} ---@type render.md.table.row.Cell[]
     for i, cell in ipairs(parts.cells) do
+        local breaks = self:breaks(cell)
         -- account for double width glyphs by replacing cell range with width
         local start_col = parts.pipes[i].end_col
         local end_col = parts.pipes[i + 1].start_col
@@ -288,6 +291,7 @@ function Parser:row(node, num_cols)
                 -- attached to the end of the cell itself
                 right = math.max(str.spaces('end', cell.text), 0),
             },
+            breaks = breaks,
         }
     end
     ---@type render.md.table.Row
@@ -319,6 +323,79 @@ function Parser:row_parts(node, cell_type)
     return { pipes = pipes, cells = cells }
 end
 
+---@private
+---@param cell render.md.Node
+---@return Range4[]
+function Parser:breaks(cell)
+    local result = {} ---@type Range4[]
+    for _, range in ipairs(cell:find('<[bB][rR]%s*/?>')) do
+        if self:html_tag(range) then
+            result[#result + 1] = range
+        end
+    end
+    return result
+end
+
+---Pattern matches inside code spans, latex, etc. are not line breaks, so
+---confirm the inline parser treats the range as an html tag.
+---@private
+---@param range Range4
+---@return boolean
+function Parser:html_tag(range)
+    local ok, parser = pcall(vim.treesitter.get_parser, self.context.buf)
+    if not ok or not parser then
+        return false
+    end
+    local tree = parser:language_for_range(range) ---@type vim.treesitter.LanguageTree?
+    while tree and tree:lang() ~= 'markdown_inline' do
+        tree = tree:parent()
+    end
+    local node = tree and tree:named_node_for_range(range)
+    return node ~= nil and node:type() == 'html_tag'
+end
+
+---Display units of a cell, with a newline unit in place of each <br>.
+---@private
+---@param cell render.md.table.row.Cell
+---@return render.md.table.Unit[]
+function Parser:cell_units(cell)
+    local node = cell.node
+    local result = {} ---@type render.md.table.Unit[]
+    local start_col = node.start_col
+    ---@param end_col integer
+    local function segment(end_col)
+        local text = node.text:sub(
+            start_col - node.start_col + 1,
+            end_col - node.start_col
+        )
+        local left = str.spaces('start', text)
+        local right = str.spaces('end', text)
+        if left == #text then
+            return
+        end
+        local line = display.line(self.context, {
+            start_row = node.start_row,
+            end_row = node.end_row,
+            start_col = start_col + left,
+            end_col = end_col - right,
+            text = text:sub(left + 1, #text - right),
+        })
+        vim.list_extend(result, Parser.units(line))
+    end
+    for _, range in ipairs(cell.breaks) do
+        segment(range[2])
+        result[#result + 1] = {
+            text = '',
+            highlight = {},
+            width = 0,
+            newline = true,
+        }
+        start_col = range[4]
+    end
+    segment(node.end_col)
+    return result
+end
+
 ---@param line render.md.mark.Line
 ---@return render.md.table.Unit[]
 function Parser.units(line)
@@ -338,10 +415,15 @@ end
 ---@param units render.md.table.Unit[]
 ---@return integer, integer
 function Parser.measure(units)
-    local width, minimum = 0, 1
+    local width, current, minimum = 0, 0, 1
     for _, unit in ipairs(units) do
-        width = width + unit.width
-        minimum = math.max(minimum, unit.width)
+        if unit.newline then
+            current = 0
+        else
+            current = current + unit.width
+            width = math.max(width, current)
+            minimum = math.max(minimum, unit.width)
+        end
     end
     return width, minimum
 end
@@ -399,6 +481,25 @@ end
 ---@param width integer
 ---@return render.md.mark.Line[]
 function Parser.wrap(units, width)
+    local result = {} ---@type render.md.mark.Line[]
+    local segment = {} ---@type render.md.table.Unit[]
+    for _, unit in ipairs(units) do
+        if unit.newline then
+            vim.list_extend(result, Parser.wrap_segment(segment, width))
+            segment = {}
+        else
+            segment[#segment + 1] = unit
+        end
+    end
+    vim.list_extend(result, Parser.wrap_segment(segment, width))
+    return result
+end
+
+---@private
+---@param units render.md.table.Unit[]
+---@param width integer
+---@return render.md.mark.Line[]
+function Parser.wrap_segment(units, width)
     local result = {} ---@type render.md.mark.Line[]
     local first = 1
     while first <= #units do
